@@ -388,21 +388,19 @@ static void manage_textures(void)
 {
     if (V.count == 0) return;
 
-    /* check for newly decoded images */
-    int any_new = 0;
+    /* newly decoded images have real dimensions now; their textures are
+     * created below, only if near the viewport */
     for (int i = 0; i < V.count; i++) {
         if (V.images[i].state == IMG_DECODED && V.images[i].surf) {
-            any_new = 1;
-            /* don't create texture yet — that happens in viewport check below */
+            V.needs_layout = 1;
+            break;
         }
     }
-    if (any_new)
-        V.needs_layout = 1;
 
     if (V.needs_layout)
         layout();
 
-    /* determine visible range in layout coordinates */
+    /* visible range in layout coordinates */
     double view_top = V.scroll_y;
     double view_bot = V.scroll_y + V.win_h / V.zoom;
     double buffer = V.win_h * TEX_BUFFER;
@@ -420,7 +418,6 @@ static void manage_textures(void)
         int near_viewport = (img_bot >= view_top - buffer && img_top <= view_bot + buffer);
 
         if (near_viewport) {
-            /* need texture */
             if (img->state == IMG_DECODED && img->surf) {
                 img->tex = SDL_CreateTextureFromSurface(V.ren, img->surf);
                 SDL_FreeSurface(img->surf);
@@ -451,12 +448,9 @@ static void manage_textures(void)
         int scaled_h = (int)(img->h * scale);
         double img_top = img->y_offset;
         double img_bot = img->y_offset + scaled_h;
+        double reload_buffer = V.win_h * (TEX_BUFFER - 1); /* tighter than eviction to avoid thrash */
 
-        double view_top2 = V.scroll_y;
-        double view_bot2 = V.scroll_y + V.win_h / V.zoom;
-        double buf2 = V.win_h * (TEX_BUFFER - 1); /* tighter re-enqueue to avoid thrash */
-
-        if (img_bot >= view_top2 - buf2 && img_top <= view_bot2 + buf2) {
+        if (img_bot >= view_top - reload_buffer && img_top <= view_bot + reload_buffer) {
             img->state = IMG_LOADING;
             loader_enqueue(i, img->path);
         }
@@ -558,8 +552,7 @@ static void render(void)
         char info[64];
         snprintf(info, sizeof(info), "%d/%d  %.0f%%", cur + 1, V.count, pct);
 
-        /* render text as simple rectangles (no SDL_ttf dependency) */
-        /* use window title instead for now */
+        /* no SDL_ttf: the progress goes in the window title */
         char title_buf[512];
         snprintf(title_buf, sizeof(title_buf), "%s — %s", V.title, info);
         SDL_SetWindowTitle(V.win, title_buf);
@@ -650,8 +643,7 @@ static void ipc_poll(void)
     char buf[IPC_BUF_SIZE] = {0};
     ssize_t n = read(client, buf, sizeof(buf) - 1);
     if (n > 0) {
-        buf[n] = '\0';
-        if (n > 0 && buf[n-1] == '\n') buf[n-1] = '\0';
+        if (buf[n-1] == '\n') buf[n-1] = '\0';
         ipc_handle(buf);
     }
     close(client);
@@ -861,7 +853,6 @@ static void sig_handler(int sig)
 
 int main(int argc, char **argv)
 {
-    /* defaults */
     V.scroll_speed      = 80;
     V.fast_scroll_speed = 600;
     V.zoom              = 1.0;
@@ -872,7 +863,6 @@ int main(int argc, char **argv)
     snprintf(V.title, sizeof(V.title), "rv");
     snprintf(V.sock_path, sizeof(V.sock_path), "/tmp/rv-%d.sock", getpid());
 
-    /* parse args */
     int img_start = 0;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--scroll-speed") == 0 && i + 1 < argc) {
@@ -903,7 +893,6 @@ int main(int argc, char **argv)
     SDL_SetHint("SDL_VIDEO_WAYLAND_WMCLASS", "rv");
     SDL_SetHint("SDL_VIDEO_X11_WMCLASS", "rv");
 
-    /* init SDL */
     if (SDL_Init(SDL_INIT_VIDEO) < 0) {
         fprintf(stderr, "rv: SDL_Init failed: %s\n", SDL_GetError());
         return 1;
@@ -962,16 +951,13 @@ int main(int argc, char **argv)
 
     SDL_GetWindowSize(V.win, &V.win_w, &V.win_h);
 
-    /* start background loader */
     loader_init();
 
-    /* load initial images */
     if (img_start > 0) {
         for (int i = img_start; i < argc; i++)
             add_image(argv[i]);
     }
 
-    /* setup IPC */
     signal(SIGINT, sig_handler);
     signal(SIGTERM, sig_handler);
     ipc_init();
@@ -979,7 +965,6 @@ int main(int argc, char **argv)
     printf("%s\n", V.sock_path);
     fflush(stdout);
 
-    /* main loop */
     while (!V.quit) {
         SDL_Event e;
         while (SDL_PollEvent(&e))
@@ -993,7 +978,6 @@ int main(int argc, char **argv)
         SDL_Delay(4);
     }
 
-    /* cleanup */
     loader_shutdown();
     ipc_cleanup();
     for (int i = 0; i < V.count; i++) {
